@@ -14,6 +14,8 @@ la publicación de un Sheet, normalmente 1-5 minutos).
 - **Login simple** con usuario/clave (una sola cuenta, la tuya).
 - **Lista de productos** con foto, nombre, categoría, precio editable y switch de activo/inactivo.
 - **Guardar** escribe directo en el Sheet real (no en el CSV publicado, que es de solo lectura).
+- **Orden, alta y baja** de productos, edición de nombre e imagen, y marca de **sin stock** (en el sitio el botón "Agregar" pasa a "Avisarme").
+- **Categorías y subcategorías** editables desde el botón "🗂 Categorías": crear, renombrar, ordenar y borrar (no deja borrar una que tenga productos). Definen las pestañas del sitio, los filtros y las secciones del PDF.
 - **Catálogo PDF**: genera al vuelo un PDF con los productos activos, agrupados por categoría, con los colores y tipografía de tiendacuis.com.
 
 ## Configuración necesaria (una sola vez)
@@ -72,8 +74,14 @@ Abrís `http://localhost:3000` y entrás con el usuario/clave que pusiste.
 El panel asume que la hoja tiene, sin fila de encabezado:
 
 ```
-A: id | B: nombre | C: precio | D: categoria | E: descripcion | F: imagen | G: activo | H: destacado
+A: id | B: nombre | C: precio | D: categoria (clave) | E: descripcion | F: imagen
+G: activo | H: destacado (ya no se usa) | I: sinStock
+J: reservada (J1 = texto de portada del PDF) | K: subcategoria
+M: clave de categoria | N: nombre visible | O: subcategorias separadas por "|"
 ```
+
+Las columnas M:O las escribe el panel (botón "Categorías"); no hace falta
+tocarlas a mano, pero se pueden editar en el Sheet si hiciera falta.
 
 Si en algún momento agregan una fila de encabezado arriba, hay que avisar
 para ajustar el rango de lectura (`sheets.js`), porque hoy arranca a leer

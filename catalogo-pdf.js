@@ -12,17 +12,6 @@ const COLORS = {
   verde: "#9BA88D",
 };
 
-const CATEGORIA_LABEL = {
-  mates: "Mates",
-  bombillas: "Bombillas",
-  vasos: "Vasos y Chops",
-  complementos: "Materos y Yerberos",
-  souvenirs: "Souvenirs",
-  combos: "Combos Emprendedores",
-};
-
-const ORDEN_CATEGORIAS = ["mates", "bombillas", "vasos", "complementos", "souvenirs", "combos"];
-
 async function fetchImagenBuffer(url) {
   if (!url) return null;
   try {
@@ -49,8 +38,7 @@ function drawHeader(doc, pageWidth) {
     .text("MAYORISTA DE MATES Y ARTICULOS REGIONALES", 40, 46, { characterSpacing: 1.5, lineBreak: false });
 }
 
-function drawCategoriaHeader(doc, pageWidth, categoria) {
-  const label = CATEGORIA_LABEL[categoria] || categoria || "Otros";
+function drawCategoriaHeader(doc, pageWidth, label) {
   const barHeight = 26;
   const startY = doc.y;
   doc.rect(40, startY, pageWidth - 80, barHeight).fill(COLORS.navy);
@@ -62,8 +50,24 @@ function drawCategoriaHeader(doc, pageWidth, categoria) {
   doc.y = startY + barHeight + 18;
 }
 
+const ALTO_SUBHEADER = 30;
+
+function drawSubcategoriaHeader(doc, pageWidth, y, nombre) {
+  doc.rect(40, y + 1, 3, 14).fill(COLORS.naranja);
+  doc
+    .fillColor(COLORS.navy)
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .text(nombre.toUpperCase(), 50, y + 3, { characterSpacing: 1.2, lineBreak: false });
+  doc
+    .moveTo(40, y + 20)
+    .lineTo(pageWidth - 40, y + 20)
+    .lineWidth(0.5)
+    .stroke(COLORS.borde);
+}
+
 async function generarCatalogoPDF(productos, res, opciones = {}) {
-  const { textoPortada = "" } = opciones;
+  const { textoPortada = "", categorias = [] } = opciones;
   const doc = new PDFDocument({ size: "A4", margin: 40, bufferPages: true });
   const pageWidth = doc.page.width;
 
@@ -109,7 +113,7 @@ async function generarCatalogoPDF(productos, res, opciones = {}) {
     .font("Helvetica")
     .text("www.tiendacuis.com  ·  Solo venta mayorista", 40, yContacto + 16);
 
-  // --- Agrupar por categoria ---
+  // --- Agrupar por categoria (orden y nombres definidos en el panel) ---
   const porCategoria = {};
   productos.forEach((p) => {
     const cat = p.categoria || "otros";
@@ -117,39 +121,42 @@ async function generarCatalogoPDF(productos, res, opciones = {}) {
     porCategoria[cat].push(p);
   });
 
-  const categoriasOrdenadas = [
-    ...ORDEN_CATEGORIAS.filter((c) => porCategoria[c]),
-    ...Object.keys(porCategoria).filter((c) => !ORDEN_CATEGORIAS.includes(c)),
+  const conocidas = new Set(categorias.map((c) => c.slug));
+  const listaCategorias = [
+    ...categorias.filter((c) => porCategoria[c.slug]),
+    ...Object.keys(porCategoria)
+      .filter((slug) => !conocidas.has(slug))
+      .map((slug) => ({ slug, nombre: slug === "otros" ? "Otros" : slug, subs: [] })),
   ];
 
   const colWidth = (pageWidth - 80 - 24) / 2; // 2 columnas con gap de 24
   const imgHeight = 130;
   const cardHeight = imgHeight + 60;
+  const limiteInferior = doc.page.height - 50;
 
-  for (const categoria of categoriasOrdenadas) {
+  const estado = { col: 0, startY: 0 };
+
+  function nuevaPagina() {
     doc.addPage();
     doc.rect(0, 0, pageWidth, doc.page.height).fill(COLORS.bg);
     drawHeader(doc, pageWidth);
-    doc.y = 95;
-    drawCategoriaHeader(doc, pageWidth, categoria);
+    estado.startY = 95;
+    estado.col = 0;
+  }
 
-    const items = porCategoria[categoria];
-    let col = 0;
-    let startY = doc.y;
+  function cerrarFila() {
+    if (estado.col > 0) {
+      estado.col = 0;
+      estado.startY += cardHeight + 16;
+    }
+  }
 
-    for (let i = 0; i < items.length; i++) {
-      const p = items[i];
+  async function dibujarProductos(items) {
+    for (const p of items) {
+      if (estado.startY + cardHeight > limiteInferior) nuevaPagina();
 
-      if (startY + cardHeight > doc.page.height - 50) {
-        doc.addPage();
-        doc.rect(0, 0, pageWidth, doc.page.height).fill(COLORS.bg);
-        drawHeader(doc, pageWidth);
-        startY = 95;
-        col = 0;
-      }
-
-      const x = 40 + col * (colWidth + 24);
-      const y = startY;
+      const x = 40 + estado.col * (colWidth + 24);
+      const y = estado.startY;
 
       doc.roundedRect(x, y, colWidth, cardHeight, 3).lineWidth(0.75).stroke(COLORS.borde);
 
@@ -178,11 +185,42 @@ async function generarCatalogoPDF(productos, res, opciones = {}) {
         .fontSize(11)
         .text(`$${p.precio.toLocaleString("es-AR")}`, x + 10, y + imgHeight + 32, { width: colWidth - 20 });
 
-      col++;
-      if (col > 1) {
-        col = 0;
-        startY += cardHeight + 16;
+      estado.col++;
+      if (estado.col > 1) {
+        estado.col = 0;
+        estado.startY += cardHeight + 16;
       }
+    }
+    cerrarFila();
+  }
+
+  for (const categoria of listaCategorias) {
+    doc.addPage();
+    doc.rect(0, 0, pageWidth, doc.page.height).fill(COLORS.bg);
+    drawHeader(doc, pageWidth);
+    doc.y = 95;
+    drawCategoriaHeader(doc, pageWidth, categoria.nombre || categoria.slug || "Otros");
+    estado.startY = doc.y;
+    estado.col = 0;
+
+    const items = porCategoria[categoria.slug];
+    const subsDeclaradas = categoria.subs || [];
+
+    // Bloques: primero los que no tienen subcategoria, despues cada subcategoria en el orden del panel
+    const sinSub = items.filter((p) => !p.subcategoria);
+    const conSubDeclarada = subsDeclaradas
+      .map((sub) => ({ sub, items: items.filter((p) => p.subcategoria === sub) }))
+      .filter((b) => b.items.length > 0);
+    const subsHuerfanas = [...new Set(items.map((p) => p.subcategoria).filter((s) => s && !subsDeclaradas.includes(s)))];
+    const conSubHuerfana = subsHuerfanas.map((sub) => ({ sub, items: items.filter((p) => p.subcategoria === sub) }));
+
+    if (sinSub.length > 0) await dibujarProductos(sinSub);
+
+    for (const bloque of [...conSubDeclarada, ...conSubHuerfana]) {
+      if (estado.startY + ALTO_SUBHEADER + cardHeight > limiteInferior) nuevaPagina();
+      drawSubcategoriaHeader(doc, pageWidth, estado.startY, bloque.sub);
+      estado.startY += ALTO_SUBHEADER;
+      await dibujarProductos(bloque.items);
     }
   }
 

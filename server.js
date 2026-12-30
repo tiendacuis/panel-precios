@@ -2,7 +2,7 @@ require("dotenv").config();
 const express = require("express");
 const session = require("express-session");
 const path = require("path");
-const { getProductos, actualizarProducto, reordenarProductos, agregarProducto, eliminarProducto, obtenerTextoPortada, guardarTextoPortada } = require("./sheets");
+const { getProductos, actualizarProducto, reordenarProductos, agregarProducto, eliminarProducto, obtenerTextoPortada, guardarTextoPortada, getCategorias, guardarCategorias } = require("./sheets");
 const { generarCatalogoPDF } = require("./catalogo-pdf");
 
 const app = express();
@@ -55,8 +55,8 @@ app.get("/api/productos", requireLogin, async (req, res) => {
 app.put("/api/productos/:rowNumber", requireLogin, async (req, res) => {
   try {
     const rowNumber = Number(req.params.rowNumber);
-    const { nombre, categoria, precio, activo, imagen } = req.body || {};
-    await actualizarProducto(rowNumber, { nombre, categoria, precio, activo, imagen });
+    const { nombre, categoria, subcategoria, precio, activo, imagen, sinStock } = req.body || {};
+    await actualizarProducto(rowNumber, { nombre, categoria, subcategoria, precio, activo, imagen, sinStock });
     res.json({ ok: true });
   } catch (err) {
     console.error(err);
@@ -66,11 +66,11 @@ app.put("/api/productos/:rowNumber", requireLogin, async (req, res) => {
 
 app.post("/api/productos", requireLogin, async (req, res) => {
   try {
-    const { nombre, precio, categoria, descripcion, imagen, activo } = req.body || {};
+    const { nombre, precio, categoria, subcategoria, descripcion, imagen, activo, sinStock } = req.body || {};
     if (!nombre || !nombre.trim()) {
       return res.status(400).json({ error: "El nombre es obligatorio" });
     }
-    const resultado = await agregarProducto({ nombre, precio, categoria, descripcion, imagen, activo });
+    const resultado = await agregarProducto({ nombre, precio, categoria, subcategoria, descripcion, imagen, activo, sinStock });
     res.json({ ok: true, ...resultado });
   } catch (err) {
     console.error(err);
@@ -103,6 +103,27 @@ app.delete("/api/productos/:rowNumber", requireLogin, async (req, res) => {
   }
 });
 
+// --- Categorias y subcategorias ---
+app.get("/api/categorias", requireLogin, async (req, res) => {
+  try {
+    res.json(await getCategorias());
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/categorias", requireLogin, async (req, res) => {
+  try {
+    const { categorias, renombresSub } = req.body || {};
+    const resultado = await guardarCategorias(categorias, renombresSub || []);
+    res.json({ ok: true, ...resultado });
+  } catch (err) {
+    console.error(err);
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.get("/api/portada", requireLogin, async (req, res) => {
   try {
     const texto = await obtenerTextoPortada();
@@ -127,11 +148,10 @@ app.post("/api/portada", requireLogin, async (req, res) => {
 // --- Catalogo PDF ---
 app.get("/api/catalogo.pdf", requireLogin, async (req, res) => {
   try {
-    const [productos, textoPortada] = await Promise.all([
-      getProductos().then((lista) => lista.filter((p) => p.activo)),
-      obtenerTextoPortada(),
-    ]);
-    await generarCatalogoPDF(productos, res, { textoPortada });
+    const todos = await getProductos();
+    const [{ categorias }, textoPortada] = await Promise.all([getCategorias(todos), obtenerTextoPortada()]);
+    const productos = todos.filter((p) => p.activo);
+    await generarCatalogoPDF(productos, res, { textoPortada, categorias });
   } catch (err) {
     console.error(err);
     if (!res.headersSent) res.status(500).json({ error: err.message });
