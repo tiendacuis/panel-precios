@@ -8,11 +8,14 @@ const SHEET_GID = Number(process.env.GOOGLE_SHEET_GID || 0);
 // G activo | H destacado (ya no se usa) | I sinStock
 // J = reservada: J1 guarda el texto de portada del catalogo (no tocar el resto de J)
 // K subcategoria
+// L "tambien en": categorias extra del producto, separadas por "|". Cada una es
+//   "clave" o "clave>Subcategoria" (ej: bombillas|mates>Bombillas)
 // Tabla de categorias (columnas M:O, una categoria por fila):
 // M clave | N nombre visible | O subcategorias separadas por "|"
 const COLUMNS = ["id", "nombre", "precio", "categoria", "descripcion", "imagen", "activo", "destacado", "sinStock"];
 const COL_PRODUCTOS_FIN = "I"; // A:I
 const COL_SUBCATEGORIA = "K";
+const COL_TAMBIEN = "L";
 const CELDA_PORTADA = "J1";
 const RANGO_CATEGORIAS = { desde: "M", hasta: "O", maxFilas: 300 };
 
@@ -54,8 +57,15 @@ async function getSheetName(sheets) {
   return cachedSheetName;
 }
 
+function parseTambien(valor) {
+  return String(valor || "")
+    .split("|")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
 function parseRow(row, rowNumber) {
-  const [id, nombre, precio, categoria, descripcion, imagen, activo, destacado, sinStock, , subcategoria] = row;
+  const [id, nombre, precio, categoria, descripcion, imagen, activo, destacado, sinStock, , subcategoria, tambien] = row;
   const esTrue = (v) => String(v).trim().toUpperCase() === "TRUE";
   return {
     rowNumber, // fila real en el Sheet (1-based), la usamos para escribir despues
@@ -64,6 +74,7 @@ function parseRow(row, rowNumber) {
     precio: Number(String(precio || "0").replace(/[^0-9.-]/g, "")) || 0,
     categoria: (categoria || "").trim(),
     subcategoria: (subcategoria || "").trim(),
+    tambien: parseTambien(tambien),
     descripcion: descripcion || "",
     imagen: imagen || "",
     activo: esTrue(activo),
@@ -75,7 +86,7 @@ function parseRow(row, rowNumber) {
 async function getProductos() {
   const sheets = await getSheetsClient();
   const sheetName = await getSheetName(sheets);
-  const range = `${sheetName}!A1:${COL_SUBCATEGORIA}5000`;
+  const range = `${sheetName}!A1:${COL_TAMBIEN}5000`;
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: SPREADSHEET_ID,
     range,
@@ -87,7 +98,7 @@ async function getProductos() {
 }
 
 // Actualiza nombre, categoria, precio, imagen y/o activo de una fila puntual.
-async function actualizarProducto(rowNumber, { nombre, categoria, subcategoria, precio, activo, imagen, sinStock }) {
+async function actualizarProducto(rowNumber, { nombre, categoria, subcategoria, tambien, precio, activo, imagen, sinStock }) {
   const sheets = await getSheetsClient();
   const sheetName = await getSheetName(sheets);
   const data = [];
@@ -114,6 +125,12 @@ async function actualizarProducto(rowNumber, { nombre, categoria, subcategoria, 
     data.push({
       range: `${sheetName}!${COL_SUBCATEGORIA}${rowNumber}`,
       values: [[subcategoria]],
+    });
+  }
+  if (tambien !== undefined) {
+    data.push({
+      range: `${sheetName}!${COL_TAMBIEN}${rowNumber}`,
+      values: [[(Array.isArray(tambien) ? tambien : []).join("|")]],
     });
   }
   if (sinStock !== undefined) {
@@ -165,7 +182,7 @@ function productoARow(p) {
 // Reescribe el bloque de productos (A:I y K) desde la fila 1, sin tocar J.
 async function escribirBloqueProductos(sheets, sheetName, productos, filasAnteriores) {
   const filas = productos.map((p) => productoARow(p));
-  const subs = productos.map((p) => [p.subcategoria || ""]);
+  const subs = productos.map((p) => [p.subcategoria || "", (p.tambien || []).join("|")]);
 
   if (filas.length > 0) {
     await sheets.spreadsheets.values.batchUpdate({
@@ -174,7 +191,7 @@ async function escribirBloqueProductos(sheets, sheetName, productos, filasAnteri
         valueInputOption: "USER_ENTERED",
         data: [
           { range: `${sheetName}!A1:${COL_PRODUCTOS_FIN}${filas.length}`, values: filas },
-          { range: `${sheetName}!${COL_SUBCATEGORIA}1:${COL_SUBCATEGORIA}${filas.length}`, values: subs },
+          { range: `${sheetName}!${COL_SUBCATEGORIA}1:${COL_TAMBIEN}${filas.length}`, values: subs },
         ],
       },
     });
@@ -187,7 +204,7 @@ async function escribirBloqueProductos(sheets, sheetName, productos, filasAnteri
       requestBody: {
         ranges: [
           `${sheetName}!A${filas.length + 1}:${COL_PRODUCTOS_FIN}${filasAnteriores}`,
-          `${sheetName}!${COL_SUBCATEGORIA}${filas.length + 1}:${COL_SUBCATEGORIA}${filasAnteriores}`,
+          `${sheetName}!${COL_SUBCATEGORIA}${filas.length + 1}:${COL_TAMBIEN}${filasAnteriores}`,
         ],
       },
     });
@@ -220,7 +237,7 @@ async function reordenarProductos(rowNumbers) {
 }
 
 // Agrega un producto nuevo al final de la lista.
-async function agregarProducto({ nombre, precio, categoria, subcategoria, descripcion, imagen, activo, sinStock }) {
+async function agregarProducto({ nombre, precio, categoria, subcategoria, tambien, descripcion, imagen, activo, sinStock }) {
   const sheets = await getSheetsClient();
   const sheetName = await getSheetName(sheets);
   const productos = await getProductos();
@@ -254,7 +271,7 @@ async function agregarProducto({ nombre, precio, categoria, subcategoria, descri
       valueInputOption: "USER_ENTERED",
       data: [
         { range: `${sheetName}!A${fila}:${COL_PRODUCTOS_FIN}${fila}`, values: [row] },
-        { range: `${sheetName}!${COL_SUBCATEGORIA}${fila}`, values: [[subcategoria || ""]] },
+        { range: `${sheetName}!${COL_SUBCATEGORIA}${fila}:${COL_TAMBIEN}${fila}`, values: [[subcategoria || "", (Array.isArray(tambien) ? tambien : []).join("|")]] },
       ],
     },
   });
@@ -413,8 +430,36 @@ async function guardarCategorias(categoriasEntrada, renombresSub = []) {
 
   // Valida que no queden productos huerfanos y calcula los cambios a la columna K
   const cambiosSub = [];
+  const cambiosTambien = [];
   const huerfanos = [];
   for (const p of productos) {
+    // categorias extra ("tambien en")
+    if (p.tambien.length > 0) {
+      let cambio = false;
+      const nuevas = [];
+      for (const entrada of p.tambien) {
+        const [slug, ...resto] = entrada.split(">");
+        const sub = resto.join(">").trim();
+        const catExtra = categorias.find((c) => c.slug === slug.trim());
+        if (!catExtra) {
+          huerfanos.push(`"${p.nombre}" también está en la categoría "${slug}"`);
+          continue;
+        }
+        if (!sub) {
+          nuevas.push(catExtra.slug);
+          continue;
+        }
+        const nuevaSub = mapaRenombres.get(`${catExtra.slug}\u0000${sub}`) || sub;
+        if (!catExtra.subs.includes(nuevaSub)) {
+          huerfanos.push(`"${p.nombre}" también está en ${catExtra.nombre} › ${sub}`);
+          continue;
+        }
+        if (nuevaSub !== sub) cambio = true;
+        nuevas.push(`${catExtra.slug}>${nuevaSub}`);
+      }
+      if (cambio) cambiosTambien.push({ rowNumber: p.rowNumber, valor: nuevas.join("|") });
+    }
+
     if (!p.categoria) continue;
     const cat = categorias.find((c) => c.slug === p.categoria);
     if (!cat) {
@@ -435,13 +480,16 @@ async function guardarCategorias(categoriasEntrada, renombresSub = []) {
     throw new Error(`No se puede quitar algo que todavía tiene productos: ${ejemplo}${resto}. Cambialos primero.`);
   }
 
-  // 1) productos con subcategoria renombrada
-  if (cambiosSub.length > 0) {
+  // 1) productos con subcategoria renombrada (principal y "tambien en")
+  if (cambiosSub.length > 0 || cambiosTambien.length > 0) {
     await sheets.spreadsheets.values.batchUpdate({
       spreadsheetId: SPREADSHEET_ID,
       requestBody: {
         valueInputOption: "USER_ENTERED",
-        data: cambiosSub.map((c) => ({ range: `${sheetName}!${COL_SUBCATEGORIA}${c.rowNumber}`, values: [[c.valor]] })),
+        data: [
+          ...cambiosSub.map((c) => ({ range: `${sheetName}!${COL_SUBCATEGORIA}${c.rowNumber}`, values: [[c.valor]] })),
+          ...cambiosTambien.map((c) => ({ range: `${sheetName}!${COL_TAMBIEN}${c.rowNumber}`, values: [[c.valor]] })),
+        ],
       },
     });
   }

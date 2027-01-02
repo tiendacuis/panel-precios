@@ -414,6 +414,9 @@
     font-weight: 600;
   }
   .cat-clave { font-size: 10px; color: var(--texto-suave); margin-top: 3px; }
+  .tambien-cell { min-width: 170px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+  .tambien-cell .chip .txt { font-size: 11px; padding: 3px 0; white-space: nowrap; }
+  .tambien-cell select { width: 150px; font-size: 11px; padding: 4px; border: 1px dashed var(--verde); border-radius: 4px; background: #fff; color: var(--texto-suave); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .chip {
     display: inline-flex;
@@ -541,6 +544,7 @@
           <th>Producto</th>
           <th>Categoría</th>
           <th>Subcategoría</th>
+          <th>También en</th>
           <th>Precio</th>
           <th>Imagen (URL)</th>
           <th>Activo</th>
@@ -554,6 +558,20 @@
 </div>
 
 <script>
+// Revisa la respuesta del servidor: si la sesion vencio vuelve al login, y si
+// hubo un error muestra el motivo real en lugar de un "Error" generico.
+async function chequear(r) {
+  if (r.status === 401) {
+    logout();
+    throw new Error('Tu sesión venció, volvé a ingresar y repetí el guardado.');
+  }
+  if (!r.ok) {
+    let msg = 'Error del servidor (' + r.status + ')';
+    try { msg = (await r.json()).error || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+}
+
 let productos = [];
 let categorias = []; // [{ slug, nombre, subs: [] }]
 let categoriasGuardadas = true;
@@ -576,6 +594,59 @@ function opcionesCategoria(actual) {
     html += `<option value="${esc(actual)}" selected>${esc(actual)} (sin definir)</option>`;
   }
   return html;
+}
+
+// "Tambien en": categorias extra de un producto. Cada entrada es "clave" o "clave>Sub"
+function etiquetaEntrada(entrada) {
+  const [slug, ...resto] = entrada.split('>');
+  const sub = resto.join('>');
+  return etiquetaCategoria(slug) + (sub ? ' › ' + sub : '');
+}
+
+function chipsTambien(lista) {
+  return lista.map(e => `<span class="chip" data-entrada="${esc(e)}"><span class="txt">${esc(etiquetaEntrada(e))}</span><button title="Quitar" onclick="quitarTambien(this)">✕</button></span>`).join('');
+}
+
+function opcionesTambien() {
+  let html = '<option value="">+ agregar…</option>';
+  categorias.forEach(c => {
+    html += `<option value="${esc(c.slug)}">${esc(c.nombre)}</option>`;
+    c.subs.forEach(sub => {
+      html += `<option value="${esc(c.slug + '>' + sub)}">${esc(c.nombre)} › ${esc(sub)}</option>`;
+    });
+  });
+  return html;
+}
+
+function leerTambien(tr) {
+  return tr.querySelector('[data-field="tambien"]').value.split('|').filter(Boolean);
+}
+
+function ponerTambien(tr, lista) {
+  tr.querySelector('[data-field="tambien"]').value = lista.join('|');
+  tr.querySelector('.chips-tambien').innerHTML = chipsTambien(lista);
+}
+
+function agregarTambien(sel) {
+  const valor = sel.value;
+  if (!valor) return;
+  const tr = sel.closest('tr');
+  const principal = tr.querySelector('[data-field="categoria"]').value;
+  const lista = leerTambien(tr);
+  sel.value = '';
+  if (valor.split('>')[0] === principal && !valor.includes('>')) {
+    alert('Esa ya es la categoría principal del producto');
+    return;
+  }
+  if (lista.includes(valor)) return;
+  lista.push(valor);
+  ponerTambien(tr, lista);
+}
+
+function quitarTambien(btn) {
+  const tr = btn.closest('tr');
+  const entrada = btn.closest('.chip').dataset.entrada;
+  ponerTambien(tr, leerTambien(tr).filter(e => e !== entrada));
 }
 
 function opcionesSub(catSlug, actual) {
@@ -658,12 +729,13 @@ async function guardarPortada() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ texto })
     });
-    if (!r.ok) throw new Error('Error al guardar');
+    await chequear(r);
     btn.textContent = '✓ Guardado';
     setTimeout(() => { btn.textContent = 'Guardar texto de portada'; btn.disabled = false; }, 1500);
   } catch (err) {
     btn.textContent = 'Error al guardar';
     setTimeout(() => { btn.textContent = 'Guardar texto de portada'; btn.disabled = false; }, 2000);
+    alert(err.message);
   }
 }
 
@@ -742,11 +814,7 @@ async function agregarProducto() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ nombre, categoria, subcategoria, precio, imagen, activo: true, sinStock })
     });
-    if (!r.ok) {
-      const data = await r.json();
-      alert(data.error || 'Error al agregar el producto');
-      return;
-    }
+    await chequear(r);
     document.getElementById('nuevo-nombre').value = '';
     document.getElementById('nuevo-categoria').value = '';
     llenarSubNuevo();
@@ -756,7 +824,7 @@ async function agregarProducto() {
     document.getElementById('form-nuevo').classList.add('hidden');
     await cargarProductos();
   } catch (err) {
-    alert('No se pudo conectar con el servidor');
+    alert(err.message);
   }
 }
 
@@ -810,12 +878,12 @@ async function guardarOrden() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ rowNumbers })
     });
-    if (!r.ok) throw new Error('Error al guardar el orden');
+    await chequear(r);
     ordenSucio = false;
     btn.classList.add('hidden');
     await cargarProductos();
   } catch (err) {
-    alert('No se pudo guardar el orden');
+    alert(err.message);
   } finally {
     btn.disabled = false;
     btn.textContent = '💾 Guardar orden';
@@ -833,7 +901,7 @@ function render() {
 
   const filtrados = productos.filter(p => {
     const matchNombre = p.nombre.toLowerCase().includes(busqueda);
-    const matchCat = categoria === 'todos' || p.categoria === categoria;
+    const matchCat = categoria === 'todos' || p.categoria === categoria || (p.tambien || []).some(t => t.split('>')[0] === categoria);
     return matchNombre && matchCat;
   });
 
@@ -855,6 +923,13 @@ function render() {
       <td><input type="text" class="nombre-input" value="${esc(p.nombre)}" data-field="nombre" /></td>
       <td><select class="cat-select ${catSinDefinir ? 'sin-definir' : ''}" data-field="categoria" onchange="cambioCategoria(this)">${opcionesCategoria(p.categoria)}</select></td>
       <td><select class="cat-select" data-field="subcategoria">${opcionesSub(p.categoria, p.subcategoria)}</select></td>
+      <td>
+        <div class="tambien-cell">
+          <input type="hidden" data-field="tambien" value="${esc((p.tambien || []).join('|'))}" />
+          <div class="chips chips-tambien">${chipsTambien(p.tambien || [])}</div>
+          <select onchange="agregarTambien(this)">${opcionesTambien()}</select>
+        </div>
+      </td>
       <td><input type="number" step="1" value="${esc(p.precio)}" data-field="precio" /></td>
       <td>
         <div class="img-cell">
@@ -891,6 +966,7 @@ async function guardar(rowNumber, btn) {
   const nombre = tr.querySelector('[data-field="nombre"]').value.trim();
   const categoria = tr.querySelector('[data-field="categoria"]').value.trim();
   const subcategoria = tr.querySelector('[data-field="subcategoria"]').value.trim();
+  const tambien = leerTambien(tr);
   const precio = Number(tr.querySelector('[data-field="precio"]').value);
   const activo = tr.querySelector('[data-field="activo"]').checked;
   const sinStock = tr.querySelector('[data-field="sinStock"]').checked;
@@ -908,12 +984,12 @@ async function guardar(rowNumber, btn) {
     const r = await fetch('/api/productos/' + rowNumber, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nombre, categoria, subcategoria, precio, activo, imagen, sinStock })
+      body: JSON.stringify({ nombre, categoria, subcategoria, tambien, precio, activo, imagen, sinStock })
     });
-    if (!r.ok) throw new Error('Error al guardar');
+    await chequear(r);
 
     const p = productos.find(p => p.rowNumber === rowNumber);
-    if (p) { p.nombre = nombre; p.categoria = categoria; p.subcategoria = subcategoria; p.precio = precio; p.activo = activo; p.imagen = imagen; p.sinStock = sinStock; }
+    if (p) { p.nombre = nombre; p.categoria = categoria; p.subcategoria = subcategoria; p.tambien = tambien; p.precio = precio; p.activo = activo; p.imagen = imagen; p.sinStock = sinStock; }
 
     btn.textContent = '✓ Guardado';
     btn.classList.add('ok');
@@ -926,6 +1002,7 @@ async function guardar(rowNumber, btn) {
     btn.textContent = 'Error';
     btn.disabled = false;
     setTimeout(() => { btn.textContent = 'Guardar'; }, 2000);
+    alert(err.message);
   }
 }
 
@@ -945,10 +1022,10 @@ async function eliminarProducto(rowNumber, btn) {
 
   try {
     const r = await fetch('/api/productos/' + rowNumber, { method: 'DELETE' });
-    if (!r.ok) throw new Error('Error al eliminar');
+    await chequear(r);
     await cargarProductos();
   } catch (err) {
-    alert('No se pudo eliminar el producto');
+    alert(err.message);
     btn.disabled = false;
     if (tr) tr.style.opacity = '1';
   }
